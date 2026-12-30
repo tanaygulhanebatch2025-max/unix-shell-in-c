@@ -186,12 +186,20 @@ Interactive job control requires a terminal. Try `sleep 30`, press Ctrl+Z, run `
 
 ### Publish
 
-Create a **new, empty** public repository named `unix-shell-in-c` under your GitHub account. Do not initialize the GitHub repository with a README, license, or `.gitignore` because those files already exist locally. Then replace `YOUR-USERNAME` below with your GitHub username:
+This project is published at [github.com/tanaygulhanebatch2025-max/unix-shell-in-c](https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c). From the project directory, connect the local repository and push the `main` branch:
 
 ```sh
-git remote add origin https://github.com/YOUR-USERNAME/unix-shell-in-c.git
+git remote add origin https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c.git
 git branch -M main
 git push -u origin main
 ```
 
-GitHub will prompt for authentication if required. After pushing, set the repository description and topics listed above in the repository's settings. Review the staged file list before committing; `.gitignore` excludes build outputs, local history, and common macOS metadata.
+If the `origin` remote already exists, update it instead of adding a duplicate:
+
+```sh
+git remote set-url origin https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c.git
+git branch -M main
+git push -u origin main
+```
+
+GitHub will prompt for authentication if required. The description and topics above are the repository's intended settings. `.gitignore` excludes build outputs, local history, and common macOS metadata.
