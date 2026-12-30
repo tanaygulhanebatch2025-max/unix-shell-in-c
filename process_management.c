@@ -24,6 +24,13 @@ static int has_running(const Job *job)
     return 0;
 }
 
+static int all_stopped_or_done(const Job *job)
+{
+    for (size_t i = 0; i < job->process_count; i++)
+        if (job->states[i] == 0) return 0;
+    return 1;
+}
+
 void remove_job(ShellState *shell, size_t index)
 {
     if (index >= shell->job_count) return;
@@ -37,6 +44,8 @@ int add_job(ShellState *shell, pid_t pgid, const pid_t *pids, size_t count, cons
     if (shell->job_count == MAX_JOBS) { fprintf(stderr, "my-shell: job table is full\n"); return -1; }
     Job *job = &shell->jobs[shell->job_count++];
     memset(job, 0, sizeof(*job));
+    if (shell->next_job_id == 0) shell->next_job_id = 1;
+    job->id = shell->next_job_id++;
     job->pgid = pgid;
     job->process_count = count;
     memcpy(job->pids, pids, count * sizeof(*pids));
@@ -72,7 +81,7 @@ void reap_jobs(ShellState *shell, int notify)
         update_state(shell, pid, status);
     for (size_t i = 0; i < shell->job_count;) {
         if (all_done(&shell->jobs[i])) {
-            if (notify) printf("[%zu] done  %s\n", i + 1, shell->jobs[i].command);
+            if (notify) printf("[%lu] done  %s\n", shell->jobs[i].id, shell->jobs[i].command);
             remove_job(shell, i);
         } else i++;
     }
@@ -132,12 +141,20 @@ void shutdown_jobs(ShellState *shell)
 int find_job(const ShellState *shell, const char *spec)
 {
     if (shell->job_count == 0) return -1;
-    if (spec == NULL || spec[0] == '\0') return (int)shell->job_count - 1;
+    if (spec == NULL || spec[0] == '\0') {
+        size_t newest = 0;
+        for (size_t i = 1; i < shell->job_count; i++)
+            if (shell->jobs[i].id > shell->jobs[newest].id) newest = i;
+        return (int)newest;
+    }
     if (spec[0] != '%') return -1;
     char *end = NULL;
-    long requested = strtol(spec + 1, &end, 10);
-    if (*end || requested < 1 || (size_t)requested > shell->job_count) return -1;
-    return (int)requested - 1;
+    errno = 0;
+    unsigned long requested = strtoul(spec + 1, &end, 10);
+    if (spec[1] == '\0' || *end || errno == ERANGE || requested == 0) return -1;
+    for (size_t i = 0; i < shell->job_count; i++)
+        if (shell->jobs[i].id == requested) return (int)i;
+    return -1;
 }
 
 int wait_for_job(ShellState *shell, size_t index)
@@ -146,21 +163,29 @@ int wait_for_job(ShellState *shell, size_t index)
     Job *job = &shell->jobs[index];
     foreground_process_group = (sig_atomic_t)job->pgid;
     /* The terminal sends keyboard signals to the process group that owns it. */
-    if (shell->interactive && tcsetpgrp(STDIN_FILENO, job->pgid) < 0) perror("tcsetpgrp");
+    if (shell->interactive && tcsetpgrp(STDIN_FILENO, job->pgid) < 0) {
+        foreground_process_group = 0;
+        perror("tcsetpgrp foreground job");
+        return 1;
+    }
     while (has_running(job)) {
         int status;
         pid_t pid = waitpid(-job->pgid, &status, WUNTRACED | WCONTINUED);
         if (pid > 0) {
             update_state(shell, pid, status);
-            if (WIFSTOPPED(status)) break;
+            if (WIFSTOPPED(status) && all_stopped_or_done(job)) break;
         } else if (pid < 0 && errno == EINTR) continue;
         else if (pid < 0 && errno == ECHILD) {
             for (size_t i = 0; i < job->process_count; i++) if (job->states[i] != 2) job->states[i] = 2;
             break;
         } else if (pid < 0) { perror("waitpid"); break; }
     }
-    if (shell->interactive && tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0) perror("tcsetpgrp");
-    foreground_process_group = 0;
+    int terminal_restored = 1;
+    if (shell->interactive && tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0) {
+        perror("tcsetpgrp shell");
+        terminal_restored = 0;
+    }
+    if (terminal_restored) foreground_process_group = 0;
     if (all_done(job)) {
         int result = job->exit_statuses[job->process_count - 1];
         remove_job(shell, index);
@@ -188,7 +213,7 @@ int resume_job(ShellState *shell, size_t index, int foreground)
     }
     for (size_t i = 0; i < job->process_count; i++) if (job->states[i] == 1) job->states[i] = 0;
     if (foreground) return wait_for_job(shell, index);
-    printf("[%zu] %ld  %s\n", index + 1, (long)job->pgid, job->command);
+    printf("[%lu] %ld  %s\n", job->id, (long)job->pgid, job->command);
     return 0;
 }
 
@@ -198,7 +223,7 @@ void print_jobs(const ShellState *shell)
         int stopped = 1;
         for (size_t j = 0; j < shell->jobs[i].process_count; j++)
             if (shell->jobs[i].states[j] == 0) stopped = 0;
-        printf("[%zu] %-8s %ld  %s\n", i + 1, stopped ? "stopped" : "running",
+        printf("[%lu] %-8s %ld  %s\n", shell->jobs[i].id, stopped ? "stopped" : "running",
                (long)shell->jobs[i].pgid, shell->jobs[i].command);
     }
 }

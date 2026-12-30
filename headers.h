@@ -20,6 +20,7 @@ typedef struct {
 } History;
 
 typedef struct {
+    unsigned long id;
     pid_t pgid;
     pid_t pids[MAX_PIPE_COMMANDS];
     int states[MAX_PIPE_COMMANDS];
@@ -37,6 +38,7 @@ typedef struct {
     History history;
     Job jobs[MAX_JOBS];
     size_t job_count;
+    unsigned long next_job_id;
 } ShellState;
 
 typedef struct {

@@ -95,7 +95,10 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
         }
         if (child == 0) {
             pid_t child_pgid = pgid == 0 ? getpid() : pgid;
-            setpgid(0, child_pgid);
+            if (setpgid(0, child_pgid) < 0 && getpgrp() != child_pgid) {
+                perror("setpgid child");
+                _exit(1);
+            }
             if (launch_gate[1] >= 0) close(launch_gate[1]);
             signal(SIGINT, SIG_DFL); signal(SIGTSTP, SIG_DFL);
             signal(SIGTTIN, SIG_DFL); signal(SIGTTOU, SIG_DFL); signal(SIGCHLD, SIG_DFL);
@@ -127,10 +130,25 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
             _exit(error == ENOENT ? 127 : 126);
         }
         if (pgid == 0) pgid = child;
-        if (setpgid(child, pgid) < 0 && errno != EACCES && errno != ESRCH) perror("setpgid");
+        pids[spawned++] = child;
+        if (setpgid(child, pgid) < 0) {
+            int error = errno;
+            int already_in_group = error == EACCES && getpgid(child) == pgid;
+            if (error != ESRCH && !already_in_group) {
+                errno = error;
+                perror("setpgid parent");
+                if (previous_read >= 0) close(previous_read);
+                if (pipe_fds[0] >= 0) close(pipe_fds[0]);
+                if (pipe_fds[1] >= 0) close(pipe_fds[1]);
+                if (launch_gate[0] >= 0) close(launch_gate[0]);
+                if (launch_gate[1] >= 0) close(launch_gate[1]);
+                foreground_process_group = 0;
+                terminate_spawned(pgid, pids, spawned);
+                return 1;
+            }
+        }
         if (shell->interactive && !pipeline->background)
             foreground_process_group = (sig_atomic_t)pgid;
-        pids[spawned++] = child;
         if (previous_read >= 0) close(previous_read);
         if (pipe_fds[1] >= 0) close(pipe_fds[1]);
         previous_read = pipe_fds[0];
@@ -179,6 +197,9 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
         }
         close(launch_gate[1]);
     }
-    if (pipeline->background) { printf("[%zu] %ld\n", index + 1, (long)pgid); return 0; }
+    if (pipeline->background) {
+        printf("[%lu] %ld\n", shell->jobs[index].id, (long)pgid);
+        return 0;
+    }
     return wait_for_job(shell, index);
 }
