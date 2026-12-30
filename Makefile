@@ -1,4 +1,5 @@
 CC = clang
+PYTHON ?= python3
 CFLAGS = -Wall -Wextra -Wpedantic -std=c11 -O2
 TARGET = my-shell
 SOURCES = shell.c prompt.c tokenize.c parse.c execute_command.c builtin.c \
@@ -16,4 +17,11 @@ $(TARGET): $(OBJECTS)
 clean:
 	rm -f $(TARGET) $(OBJECTS)
 
-.PHONY: all clean
+test: $(TARGET)
+	$(PYTHON) tests/test_shell.py ./$(TARGET)
+
+debug:
+	$(MAKE) clean
+	$(MAKE) CFLAGS="-Wall -Wextra -Wpedantic -std=c11 -O0 -g3" $(TARGET)
+
+.PHONY: all clean test debug
