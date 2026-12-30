@@ -157,6 +157,7 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
     if (launch_gate[0] >= 0) close(launch_gate[0]);
     if (add_job(shell, pgid, pids, spawned, pipeline->text) < 0) {
         if (launch_gate[1] >= 0) close(launch_gate[1]);
+        foreground_process_group = 0;
         terminate_spawned(pgid, pids, spawned);
         return 1;
     }
@@ -183,19 +184,45 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
         }
         unsigned char release_tokens[MAX_PIPE_COMMANDS] = { 0 };
         size_t released = 0;
+        struct sigaction ignore_sigpipe, old_sigpipe;
+        memset(&ignore_sigpipe, 0, sizeof(ignore_sigpipe));
+        ignore_sigpipe.sa_handler = SIG_IGN;
+        sigemptyset(&ignore_sigpipe.sa_mask);
+        if (sigaction(SIGPIPE, &ignore_sigpipe, &old_sigpipe) < 0) {
+            perror("sigaction SIGPIPE");
+            close(launch_gate[1]);
+            if (tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0)
+                perror("tcsetpgrp shell after launch failure");
+            foreground_process_group = 0;
+            remove_job(shell, index);
+            terminate_spawned(pgid, pids, spawned);
+            return 1;
+        }
+        int write_failed = 0;
         while (released < spawned) {
             ssize_t amount = write(launch_gate[1], release_tokens, spawned - released);
             if (amount < 0 && errno == EINTR) continue;
             if (amount <= 0) {
+                if (amount == 0) errno = EIO;
                 perror("write launch gate");
-                close(launch_gate[1]);
-                remove_job(shell, index);
-                terminate_spawned(pgid, pids, spawned);
-                return 1;
+                write_failed = 1;
+                break;
             }
             released += (size_t)amount;
         }
+        if (sigaction(SIGPIPE, &old_sigpipe, NULL) < 0) {
+            perror("restore SIGPIPE action");
+            write_failed = 1;
+        }
         close(launch_gate[1]);
+        if (write_failed) {
+            if (tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0)
+                perror("tcsetpgrp shell after launch failure");
+            foreground_process_group = 0;
+            remove_job(shell, index);
+            terminate_spawned(pgid, pids, spawned);
+            return 1;
+        }
     }
     if (pipeline->background) {
         printf("[%lu] %ld\n", shell->jobs[index].id, (long)pgid);
