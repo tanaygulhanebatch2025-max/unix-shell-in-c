@@ -9,6 +9,9 @@
 *.tmp
 *.swp
 *.swo
+*.plist
+__pycache__/
+.pytest_cache/
 
 # Shell history
 /.my_shell_history
