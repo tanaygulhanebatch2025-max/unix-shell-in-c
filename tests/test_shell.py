@@ -3,6 +3,7 @@ import errno
 import os
 import pty
 import re
+import resource
 import select
 import signal
 import subprocess
@@ -289,6 +290,29 @@ def stopped_pipeline_job_control():
             home,
         )
         assert re.search(r"(?m)^\[1\]\s+stopped\b", result.stdout), result.stdout
+
+
+@test("pipeline descriptor-exhaustion cleanup")
+def pipe_exhaustion_cleanup():
+    with tempfile.TemporaryDirectory() as home:
+        def restrict_descriptors():
+            resource.setrlimit(resource.RLIMIT_NOFILE, (7, 7))
+
+        result = subprocess.run(
+            [SHELL],
+            input="sleep 30 | sleep 30 | sleep 30\n"
+                  "echo recovered\nexit 0\n",
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=home,
+            env=dict(os.environ, HOME=home),
+            preexec_fn=restrict_descriptors,
+            timeout=10,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "pipe:" in result.stderr, result.stderr
+        assert "recovered" in result.stdout, result.stdout
 
 
 @test("persistent history across shell sessions")
