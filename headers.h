@@ -50,6 +50,11 @@ typedef struct {
 } Command;
 
 typedef struct {
+    char *text;
+    int is_operator;
+} Token;
+
+typedef struct {
     Command commands[MAX_PIPE_COMMANDS];
     size_t command_count;
     int background;
@@ -63,10 +68,11 @@ void print_prompt(void);
 int initialize_prompt(void);
 int read_interactive_line(ShellState *shell, char *line, size_t capacity);
 void restore_prompt_terminal(void);
-int tokenize(const char *line, int last_status, char ***tokens_out, size_t *count_out,
+int tokenize(const char *line, int last_status, Token **tokens_out, size_t *count_out,
              size_t *consumed_out, int *background_out);
-void free_tokens(char **tokens, size_t count);
-int parse_next_pipeline(char **tokens, size_t token_count, size_t *position, Pipeline *pipeline);
+int validate_command_list(const char *line);
+void free_tokens(Token *tokens, size_t count);
+int parse_next_pipeline(Token *tokens, size_t token_count, size_t *position, Pipeline *pipeline);
 int execute_pipeline(ShellState *shell, Pipeline *pipeline);
 int run_builtin(ShellState *shell, Command *command, int in_parent, int *handled);
 int history_init(History *history);

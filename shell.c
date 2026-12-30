@@ -67,12 +67,16 @@ int main(void)
             if (length > 0 && line[length - 1] == '\n') line[length - 1] = '\0';
         }
         if (line[0] == '\0') continue;
+        if (validate_command_list(line) < 0) {
+            shell.last_status = 2;
+            continue;
+        }
         history_add(&shell.history, line);
 
         size_t line_position = 0;
         size_t line_length = strlen(line);
         while (line_position < line_length && !shell.should_exit) {
-            char **tokens = NULL;
+            Token *tokens = NULL;
             size_t token_count = 0, consumed = 0;
             int background = 0;
             if (tokenize(line + line_position, shell.last_status, &tokens, &token_count,

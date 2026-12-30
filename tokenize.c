@@ -34,17 +34,19 @@ static int buffer_text(Buffer *buffer, const char *value, size_t length)
     return 0;
 }
 
-static int append_token(char ***tokens, size_t *count, size_t *capacity, const char *value)
+static int append_token(Token **tokens, size_t *count, size_t *capacity,
+                        const char *value, int is_operator)
 {
     if (*count == *capacity) {
         size_t next = *capacity ? *capacity * 2 : 16;
-        char **grown = realloc(*tokens, next * sizeof(**tokens));
+        Token *grown = realloc(*tokens, next * sizeof(**tokens));
         if (grown == NULL) return -1;
         *tokens = grown;
         *capacity = next;
     }
-    (*tokens)[*count] = strdup(value);
-    if ((*tokens)[*count] == NULL) return -1;
+    (*tokens)[*count].text = strdup(value);
+    if ((*tokens)[*count].text == NULL) return -1;
+    (*tokens)[*count].is_operator = is_operator;
     (*count)++;
     return 0;
 }
@@ -88,10 +90,10 @@ static int is_operator(char value)
     return value == ';' || value == '|' || value == '&' || value == '<' || value == '>';
 }
 
-int tokenize(const char *line, int last_status, char ***tokens_out, size_t *count_out,
+int tokenize(const char *line, int last_status, Token **tokens_out, size_t *count_out,
              size_t *consumed_out, int *background_out)
 {
-    char **tokens = NULL;
+    Token *tokens = NULL;
     size_t count = 0, capacity = 0, position = 0;
     Buffer word = { 0 };
     *background_out = 0;
@@ -114,7 +116,7 @@ int tokenize(const char *line, int last_status, char ***tokens_out, size_t *coun
         if (is_operator(line[position])) {
             char op[3] = { line[position++], '\0', '\0' };
             if (op[0] == '>' && line[position] == '>') op[1] = line[position++];
-            if (append_token(&tokens, &count, &capacity, op) < 0) goto failure;
+            if (append_token(&tokens, &count, &capacity, op, 1) < 0) goto failure;
             continue;
         }
         word.length = 0;
@@ -153,7 +155,8 @@ int tokenize(const char *line, int last_status, char ***tokens_out, size_t *coun
             goto syntax_failure;
         }
         if (started) {
-            if (buffer_char(&word, '\0') < 0 || append_token(&tokens, &count, &capacity, word.data) < 0)
+            if (buffer_char(&word, '\0') < 0 ||
+                append_token(&tokens, &count, &capacity, word.data, 0) < 0)
                 goto failure;
         }
     }
@@ -175,8 +178,64 @@ syntax_failure:
     return -1;
 }
 
-void free_tokens(char **tokens, size_t count)
+void free_tokens(Token *tokens, size_t count)
 {
-    for (size_t i = 0; i < count; i++) free(tokens[i]);
+    for (size_t i = 0; i < count; i++) free(tokens[i].text);
     free(tokens);
+}
+
+int validate_command_list(const char *line)
+{
+    char quote = '\0';
+    int escaped = 0;
+    int segment_has_content = 0;
+    int separator_pending = 0;
+
+    for (size_t i = 0; line[i] != '\0'; i++) {
+        char current = line[i];
+        if (escaped) {
+            escaped = 0;
+            segment_has_content = 1;
+            separator_pending = 0;
+            continue;
+        }
+        if (current == '\\' && quote != '\'') {
+            escaped = 1;
+            continue;
+        }
+        if (quote != '\0') {
+            if (current == quote) quote = '\0';
+            segment_has_content = 1;
+            separator_pending = 0;
+            continue;
+        }
+        if (current == '\'' || current == '"') {
+            quote = current;
+            segment_has_content = 1;
+            separator_pending = 0;
+            continue;
+        }
+        if (current == '&' && line[i + 1] == '&') {
+            fprintf(stderr, "my-shell: && is not supported\n");
+            return -1;
+        }
+        if (current == ';' || current == '&') {
+            if (!segment_has_content || separator_pending) {
+                fprintf(stderr, "my-shell: unexpected command separator\n");
+                return -1;
+            }
+            segment_has_content = 0;
+            separator_pending = 1;
+            continue;
+        }
+        if (!isspace((unsigned char)current)) {
+            segment_has_content = 1;
+            separator_pending = 0;
+        }
+    }
+
+    if (escaped || quote != '\0') {
+        return 0;
+    }
+    return 0;
 }
