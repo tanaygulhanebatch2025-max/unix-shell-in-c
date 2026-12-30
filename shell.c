@@ -42,15 +42,13 @@ int main(void)
         drain_child_events();
         reap_jobs(&shell, 1);
         if (shell.interactive) print_prompt();
-        ssize_t length;
         if (shell.interactive) {
             int read_result = read_interactive_line(&shell, line, capacity);
             if (read_result == 0) { putchar('\n'); break; }
             if (read_result == -2) { shell.last_status = 2; continue; }
             if (read_result < 0) break;
-            length = (ssize_t)strlen(line);
         } else {
-            length = getline(&line, &capacity, stdin);
+            ssize_t length = getline(&line, &capacity, stdin);
             if (length < 0) {
                 if (errno == EINTR) {
                     clearerr(stdin);
@@ -66,6 +64,11 @@ int main(void)
                 continue;
             }
             if (length > 0 && line[length - 1] == '\n') line[length - 1] = '\0';
+        }
+        if (line == NULL) {
+            fprintf(stderr, "my-shell: input buffer unavailable\n");
+            shell.last_status = 1;
+            break;
         }
         if (line[0] == '\0') continue;
         if (validate_command_list(line) < 0) {
