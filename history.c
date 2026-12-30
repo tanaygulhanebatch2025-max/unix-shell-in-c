@@ -30,7 +30,11 @@ static int write_all(int fd, const char *buffer, size_t length)
     while (written < length) {
         ssize_t amount = write(fd, buffer + written, length - written);
         if (amount < 0 && errno == EINTR) continue;
-        if (amount <= 0) return -1;
+        if (amount < 0) return -1;
+        if (amount == 0) {
+            errno = EIO;
+            return -1;
+        }
         written += (size_t)amount;
     }
     return 0;
@@ -131,11 +135,9 @@ void history_add(History *history, const char *line)
             return;
         }
         if (write_all(fd, line, strlen(line)) < 0 || write_all(fd, "\n", 1) < 0) {
-            int write_error = errno;
             perror("history: write");
             if (ftruncate(fd, original_end) < 0)
                 perror("history: remove incomplete entry");
-            errno = write_error;
         }
         if (close(fd) < 0) perror("history: close");
     }
