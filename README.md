@@ -1,6 +1,6 @@
 # Unix Shell in C
 
-`unix-shell-in-c` is a modular, educational POSIX command shell written in C. It demonstrates process creation, pipelines, file-descriptor redirection, signals, process groups, and basic job control. The implementation uses portable POSIX interfaces and is designed to build with Clang on macOS, including Apple Silicon.
+`unix-shell-in-c` is a modular, educational POSIX command shell written in C. It demonstrates process creation, pipelines, file-descriptor redirection, signals, process groups, and job control. The source targets POSIX interfaces; this project is built and exercised on macOS with Clang. An Ubuntu GitHub Actions workflow is included, but Linux compatibility should be considered pending a successful workflow run.
 
 > This is an operating-systems learning project, not a drop-in replacement for Bash, Zsh, or another production shell.
 
@@ -14,6 +14,8 @@
 - Pipelines with multiple stages
 - Input redirection (`<`), output redirection (`>`), and append redirection (`>>`)
 - Background jobs (`&`) with process-group based job control
+- Stable job identifiers for the lifetime of the shell
+- Correctly wait for every live process in a stopped pipeline before reporting that job stopped
 - Ctrl+C and Ctrl+Z handling for foreground jobs
 - Completion notifications while waiting for interactive input, with partial-line redraw
 - Persistent command history in `~/.my_shell_history`
@@ -64,12 +66,14 @@ flowchart TD
 | `signal_handlers.c` | Signal setup, foreground-signal forwarding, and child-event self-pipe |
 | `process_management.c` | Job table, child reaping, foreground/background control, and exit cleanup |
 | `headers.h` | Shared structures, limits, and module interfaces |
-| `Makefile` | Clang build and cleanup targets |
+| `Makefile` | Build, debug-build, test, and cleanup targets |
+| `tests/test_shell.py` | Temporary-directory functional, history, job-control, and cleanup regression tests |
+| `.github/workflows/ci.yml` | Ubuntu build and automated-test workflow |
 
 ## Technologies and operating-system interfaces
 
 - **Language and standard:** C with C11 compiler mode
-- **Platform interfaces:** POSIX process, descriptor, signal, terminal, and directory APIs
+- **Platform interfaces:** POSIX process, descriptor, signal, terminal, file-locking, and directory APIs
 - **Build tools:** Clang and Make
 - **Important calls:** `fork()`, `execvp()`, `waitpid()`, `pipe()`, `poll()`, `open()`, `dup2()`, `close()`, `setpgid()`, `tcsetpgrp()`, `sigaction()`, `kill()`, `opendir()`, and `readdir()`
 
@@ -77,19 +81,19 @@ flowchart TD
 
 For an external command, the shell calls `fork()`. A child joins its pipeline's process group, configures its standard descriptors, and calls `execvp()`. `execvp()` replaces that process image and searches `PATH`; it does not create another process. The parent records child PIDs and uses `waitpid()` to collect state and avoid zombies.
 
-Each pipeline stage has standard input, output, and error descriptors (0, 1, and 2). `pipe()` creates a read/write pair, and `dup2()` connects a stage's standard output to the next stage's standard input. Unused ends are closed so end-of-file propagates. `open()` plus `dup2()` implements `<`, `>`, and `>>`.
+Each pipeline stage has standard input, output, and error descriptors (0, 1, and 2). `pipe()` creates a read/write pair, and `dup2()` connects a stage's standard output to the next stage's standard input. Unused ends are closed so end-of-file propagates. `open()` plus `dup2()` implements `<`, `>`, and `>>`. If pipeline creation fails partway through, already-started children are terminated and waited for.
 
 ### Signals and job control
 
-All processes in a pipeline share a process group. For a foreground job, a launch gate prevents children from proceeding until the parent transfers terminal ownership with `tcsetpgrp()`. Ctrl+C and Ctrl+Z are delivered to the terminal's foreground process group. The shell reclaims terminal ownership after a foreground job exits or stops.
+All processes in a pipeline share a process group. For a foreground job, a launch gate prevents children from proceeding until the parent has assigned the process group and transferred terminal ownership with `tcsetpgrp()`. This prevents a child from reading the terminal or receiving terminal-generated signals before it is the foreground job. Ctrl+C and Ctrl+Z are delivered to the terminal's foreground process group. The shell reclaims terminal ownership after a foreground job exits or stops. A pipeline is marked stopped only once all its non-completed processes have stopped.
 
-The `SIGCHLD` handler only writes a byte to a nonblocking, close-on-exec self-pipe. The interactive loop waits on input and this pipe with `poll()`; normal control flow drains the pipe, calls `waitpid()`, prints notifications, and redraws the prompt with any partially typed input. This avoids doing job-table operations or formatted I/O in the signal handler.
+The `SIGCHLD` handler only writes a byte to a nonblocking, close-on-exec self-pipe. The interactive input loop waits on terminal input and this pipe with `poll()`; normal control flow drains the pipe, calls `waitpid()`, prints notifications, and redraws the prompt with any partially typed input. This avoids doing job-table operations or formatted I/O in the signal handler.
 
 On exit, tracked background jobs are sent `SIGTERM`. The shell polls/reaps during a one-second grace period, sends `SIGKILL` to remaining tracked processes, and waits for tracked child PIDs.
 
 ### macOS compatibility
 
-The project does not use `/proc`, Linux-only headers, or Linux-specific system calls. Child state is collected with `waitpid()` rather than Linux process-filesystem facilities. macOS and Linux terminal and POSIX behavior can still differ; this project is developed for macOS and Linux execution has not been independently verified in this release-preparation pass.
+The project does not use `/proc`, Linux-only headers, or Linux-specific system calls. Child state is collected with `waitpid()` rather than Linux process-filesystem facilities. macOS and Linux terminal behavior can differ. The source has been built and tested on macOS; Linux execution is not claimed until the Ubuntu workflow completes successfully.
 
 History is saved to `~/.my_shell_history`; the implementation creates/protects the file with owner-only permissions (`0600`).
 
@@ -101,7 +105,7 @@ On macOS, install the Xcode Command Line Tools:
 xcode-select --install
 ```
 
-The build requires `clang` and `make`. The Makefile defaults to `clang`; another compatible compiler can be selected with `make CC=gcc`.
+The build requires Clang or GCC and Make. The Makefile defaults to `clang`; select GCC with `make CC=gcc` when available. Running tests also requires Python 3.
 
 ## Build and run
 
@@ -125,6 +129,12 @@ Remove the executable and object files with:
 make clean
 ```
 
+Build a debug configuration with symbols and no optimization:
+
+```sh
+make debug
+```
+
 ## Usage examples
 
 ```text
@@ -146,25 +156,26 @@ my-shell:/path/to/project$ jobs
 my-shell:/path/to/project$ kill %1
 ```
 
-Job references use `%1`, `%2`, and so on based on the current displayed job list. `fg` and `bg` without an argument select the most recent tracked job. `kill` defaults to `SIGTERM`; examples include `kill -KILL %1` and `kill -s INT 12345`.
+Job references use `%1`, `%2`, and so on. Job identifiers are assigned monotonically and do not change when another job completes or is removed. `fg` and `bg` without an argument select the newest tracked job. `kill` defaults to `SIGTERM`; examples include `kill -KILL %1` and `kill -s INT 12345`.
 
 ## Testing and verification
 
-Build with warnings enabled and run a basic smoke test:
+Run the automated suite from the repository root:
 
 ```sh
-make clean && make
-printf 'echo one; echo two\nprintf "pear\\napple\\n" | sort\nfalse\necho status=$?\nexit\n' | ./my-shell
+make clean
+make test
 ```
 
-Interactive job control requires a terminal. Try `sleep 30`, press Ctrl+Z, run `jobs`, then `bg`, `fg`, and Ctrl+C. To test asynchronous notifications, run `sleep 2 &`, start typing another command without pressing Enter, and wait for the completion notification and prompt redraw. To test exit cleanup, run `sleep 30 &` and then `exit`. A process that ignores `SIGTERM` can be used to exercise the escalation path. Test redirections from a writable temporary directory.
+The test runner uses temporary home directories, so it does not read or modify the invoking user's `~/.my_shell_history`. It exercises commands, quoting, expansion, pipelines, redirections, parser errors, job tracking, persistent/concurrent history, and tracked-child cleanup. PTY-based tests require a Unix-like environment with pseudo-terminal support.
 
-### Verification in this release-preparation pass
+The GitHub Actions workflow builds with Clang and runs `make test` on Ubuntu 24.04 for pushes and pull requests. The workflow file is configured in this repository; a local macOS run does not verify its Linux result.
 
-- `make clean && make`: **passed** with Clang, `-Wall -Wextra -Wpedantic`, and C11 mode.
-- Scripted checks: **passed** for `cd`/`pwd`, `echo`/`ls`, external execution, variable expansion and quote behavior, a three-stage pipeline, `<`/`>`/`>>`, `$?`, invalid-command diagnostics, background launch, history output, persistent history file, and clean shell exit.
-- Interactive PTY signal/job-control and notification checks were exercised during the preceding engineering review; they were **not rerun in this release-preparation pass**.
-- LeakSanitizer was previously unavailable in this macOS environment; no leak-sanitizer result is claimed here.
+### Current local verification
+
+- `make clean && make test`: **passed on macOS with Apple Clang 17**; all 18 automated tests passed.
+- The default build uses `-Wall -Wextra -Wpedantic -std=c11`.
+- Sanitizer verification is not claimed. LeakSanitizer was previously unavailable in this macOS environment.
 
 ## Known limitations
 
@@ -172,34 +183,7 @@ Interactive job control requires a terminal. Try `sleep 30`, press Ctrl+Z, run `
 - Expansion does not implement full POSIX field splitting or all shell quote rules.
 - Interactive input supports basic character echo, backspace, Ctrl+U line clear, and Ctrl+D EOF; it does not include arrow-key editing or interactive history navigation.
 - The `ls` built-in accepts one directory and optional `-a`, and shadows the external `ls`.
-- Job identifiers are compact displayed-list positions rather than persistent POSIX shell job numbers.
+- Job identifiers are stable only for one shell session; this is not a full POSIX shell job-control implementation.
 - Limits are 64 tracked jobs and 32 processes per pipeline.
-- Concurrent shells may append history lines at the same time; there is no history locking.
+- Concurrent history appends use advisory file locking. Processes that ignore advisory locks or write the history file directly can still interfere with its contents.
 - Terminal modes changed by full-screen programs are not saved and restored like they are in a production shell.
-
-## GitHub repository settings
-
-- **Repository name:** `unix-shell-in-c`
-- **Visibility:** Public
-- **Description:** `Modular Unix shell implementation in C featuring process management, pipelines, I/O redirection, signal handling and persistent command history.`
-- **Suggested topics:** `c`, `unix`, `shell`, `operating-systems`, `systems-programming`, `process-management`, `posix`, `command-line`
-
-### Publish
-
-This project is published at [github.com/tanaygulhanebatch2025-max/unix-shell-in-c](https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c). From the project directory, connect the local repository and push the `main` branch:
-
-```sh
-git remote add origin https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c.git
-git branch -M main
-git push -u origin main
-```
-
-If the `origin` remote already exists, update it instead of adding a duplicate:
-
-```sh
-git remote set-url origin https://github.com/tanaygulhanebatch2025-max/unix-shell-in-c.git
-git branch -M main
-git push -u origin main
-```
-
-GitHub will prompt for authentication if required. The description and topics above are the repository's intended settings. `.gitignore` excludes build outputs, local history, and common macOS metadata.
