@@ -1,0 +1,30 @@
+# Build outputs
+/my-shell
+/*.o
+/*.d
+
+# Core dumps and temporary files
+/core
+/core.*
+*.tmp
+*.swp
+*.swo
+
+# Shell history
+/.my_shell_history
+
+# macOS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.TemporaryItems
+.VolumeIcon.icns
+.DocumentRevisions-V100
+
+# IDE settings (keep shared project configuration out of the release by default)
+/.vscode/
+/.idea/
