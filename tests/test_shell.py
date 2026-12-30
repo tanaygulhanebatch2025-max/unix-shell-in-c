@@ -99,7 +99,7 @@ def send_line(master, command):
 
 
 def finish_pty_shell(pid, master, command="exit 0"):
-    os.write(master, command.encode("ascii") + b"\n")
+    os.write(master, b"\x15" + command.encode("ascii") + b"\n")
     deadline = time.monotonic() + 8
     status = None
     while time.monotonic() < deadline:
@@ -127,6 +127,24 @@ def finish_pty_shell(pid, master, command="exit 0"):
     PTY_BUFFERS.pop(master, None)
     if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
         raise AssertionError("interactive shell did not exit successfully: {!r}".format(status))
+
+
+def force_stop_pty_shell(pid, master):
+    try:
+        waited, _ = os.waitpid(pid, os.WNOHANG)
+    except ChildProcessError:
+        waited = pid
+    if waited == 0:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        os.waitpid(pid, 0)
+    try:
+        os.close(master)
+    except OSError:
+        pass
+    PTY_BUFFERS.pop(master, None)
 
 
 @test("external command execution")
@@ -278,6 +296,68 @@ def background_jobs():
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
+                raise
+
+
+@test("PTY Ctrl+C and Ctrl+Z delivery")
+def terminal_signals():
+    with tempfile.TemporaryDirectory() as home:
+        pid, master = start_pty_shell(home)
+        command = b"/bin/sh -c 'printf \"__READY__\\n\"; exec sleep 30'\n"
+        try:
+            os.write(master, command)
+            read_until(master, b"__READY__\r\n")
+            os.write(master, b"\x03")
+            interrupted = read_until(master, b"$ ")
+            assert b"\x03" not in interrupted
+            assert not re.search(rb"\[\d+\]\s+(?:running|stopped)", send_line(master, "jobs"))
+            assert b"ctrl-c-recovered" in send_line(master, "echo ctrl-c-recovered")
+
+            os.write(master, command)
+            read_until(master, b"__READY__\r\n")
+            os.write(master, b"\x1a")
+            stopped = read_until(master, b"$ ")
+            assert b"^Z" in stopped
+            listed = send_line(master, "jobs")
+            match = re.search(rb"\[(\d+)\]\s+stopped", listed)
+            assert match, repr(listed)
+            job_id = match.group(1).decode("ascii")
+            send_line(master, "bg %{}".format(job_id))
+            send_line(master, "kill -KILL %{}".format(job_id))
+        finally:
+            try:
+                finish_pty_shell(pid, master)
+            except Exception:
+                force_stop_pty_shell(pid, master)
+                raise
+
+
+@test("background completion redraws partially typed input")
+def notification_redraw():
+    with tempfile.TemporaryDirectory() as home:
+        pid, master = start_pty_shell(home)
+        try:
+            launched = send_line(master, "sleep 30 &")
+            match = re.search(rb"\[\d+\]\s+(\d+)", launched)
+            assert match, repr(launched)
+            child_pid = int(match.group(1))
+
+            os.write(master, b"echo preserved-partial")
+            read_until(master, b"echo preserved-partial")
+            os.kill(child_pid, signal.SIGTERM)
+            notification = read_until(master, b"done")
+            redraw = read_until(master, b"$ ")
+            partial = read_until(master, b"echo preserved-partial")
+            assert b"sleep 30" in notification + redraw
+
+            os.write(master, b"\n")
+            executed = read_until(master, b"$ ")
+            assert b"preserved-partial" in executed
+        finally:
+            try:
+                finish_pty_shell(pid, master)
+            except Exception:
+                force_stop_pty_shell(pid, master)
                 raise
 
 
