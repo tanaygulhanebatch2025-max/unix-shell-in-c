@@ -11,6 +11,7 @@ int main(void)
 {
     ShellState shell;
     memset(&shell, 0, sizeof(shell));
+    shell.next_job_id = 1;
     shell.interactive = isatty(STDIN_FILENO);
     if (history_init(&shell.history) < 0) perror("history");
     if (initialize_shell(&shell) < 0) {

@@ -42,9 +42,12 @@ void remove_job(ShellState *shell, size_t index)
 int add_job(ShellState *shell, pid_t pgid, const pid_t *pids, size_t count, const char *command)
 {
     if (shell->job_count == MAX_JOBS) { fprintf(stderr, "my-shell: job table is full\n"); return -1; }
+    if (shell->next_job_id == 0) {
+        fprintf(stderr, "my-shell: job identifier space exhausted\n");
+        return -1;
+    }
     Job *job = &shell->jobs[shell->job_count++];
     memset(job, 0, sizeof(*job));
-    if (shell->next_job_id == 0) shell->next_job_id = 1;
     job->id = shell->next_job_id++;
     job->pgid = pgid;
     job->process_count = count;
@@ -77,8 +80,16 @@ void reap_jobs(ShellState *shell, int notify)
 {
     int status;
     pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0)
-        update_state(shell, pid, status);
+    for (;;) {
+        pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED);
+        if (pid > 0) {
+            update_state(shell, pid, status);
+            continue;
+        }
+        if (pid < 0 && errno == EINTR) continue;
+        if (pid < 0 && errno != ECHILD) perror("waitpid while reaping jobs");
+        break;
+    }
     for (size_t i = 0; i < shell->job_count;) {
         if (all_done(&shell->jobs[i])) {
             if (notify) printf("[%lu] done  %s\n", shell->jobs[i].id, shell->jobs[i].command);
@@ -164,8 +175,10 @@ int wait_for_job(ShellState *shell, size_t index)
     foreground_process_group = (sig_atomic_t)job->pgid;
     /* The terminal sends keyboard signals to the process group that owns it. */
     if (shell->interactive && tcsetpgrp(STDIN_FILENO, job->pgid) < 0) {
-        foreground_process_group = 0;
         perror("tcsetpgrp foreground job");
+        if (tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0)
+            perror("tcsetpgrp shell after failed handoff");
+        foreground_process_group = 0;
         return 1;
     }
     while (has_running(job)) {
@@ -184,6 +197,8 @@ int wait_for_job(ShellState *shell, size_t index)
     if (shell->interactive && tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0) {
         perror("tcsetpgrp shell");
         terminal_restored = 0;
+        shell->should_exit = 1;
+        shell->exit_status = 1;
     }
     if (terminal_restored) foreground_process_group = 0;
     if (all_done(job)) {

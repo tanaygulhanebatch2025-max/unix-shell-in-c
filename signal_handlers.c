@@ -63,20 +63,46 @@ int initialize_shell(ShellState *shell)
         }
     }
     if (shell->interactive) {
-        while (tcgetpgrp(STDIN_FILENO) != (shell->shell_pgid = getpgrp()))
-            kill(-shell->shell_pgid, SIGTTIN);
+        for (;;) {
+            shell->shell_pgid = getpgrp();
+            pid_t terminal_pgid = tcgetpgrp(STDIN_FILENO);
+            if (terminal_pgid == shell->shell_pgid) break;
+            if (terminal_pgid < 0 && errno == EINTR) continue;
+            if (terminal_pgid < 0) {
+                perror("tcgetpgrp");
+                close_child_events();
+                return -1;
+            }
+            if (kill(-shell->shell_pgid, SIGTTIN) < 0 && errno != EINTR) {
+                perror("kill(SIGTTIN)");
+                close_child_events();
+                return -1;
+            }
+        }
         shell->shell_pgid = getpid();
-        if (setpgid(shell->shell_pgid, shell->shell_pgid) < 0 && errno != EACCES && errno != EPERM)
-            perror("setpgid");
-        if (tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0) perror("tcsetpgrp");
+        if (setpgid(shell->shell_pgid, shell->shell_pgid) < 0 &&
+            getpgrp() != shell->shell_pgid) {
+            perror("setpgid shell");
+            close_child_events();
+            return -1;
+        }
+        if (tcsetpgrp(STDIN_FILENO, shell->shell_pgid) < 0) {
+            perror("tcsetpgrp shell");
+            close_child_events();
+            return -1;
+        }
         if (set_action(SIGINT, terminal_signal_handler, 0) < 0 ||
             set_action(SIGTSTP, terminal_signal_handler, 0) < 0) {
             perror("sigaction terminal signals");
             close_child_events();
             return -1;
         }
-        set_action(SIGTTIN, SIG_IGN, 0);
-        set_action(SIGTTOU, SIG_IGN, 0);
+        if (set_action(SIGTTIN, SIG_IGN, 0) < 0 ||
+            set_action(SIGTTOU, SIG_IGN, 0) < 0) {
+            perror("sigaction job-control signals");
+            close_child_events();
+            return -1;
+        }
     } else {
         shell->shell_pgid = getpgrp();
         set_action(SIGINT, SIG_IGN, 0);
