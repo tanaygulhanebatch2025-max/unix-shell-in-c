@@ -14,6 +14,7 @@
 - Pipelines with multiple stages
 - Input redirection (`<`), output redirection (`>`), and append redirection (`>>`)
 - Background jobs (`&`) with process-group based job control
+- `kill %JOB` resumes a job containing stopped processes after a successful termination signal, allowing the signal to take effect
 - Stable job identifiers for the lifetime of the shell
 - Correctly wait for every live process in a stopped pipeline before reporting that job stopped
 - Ctrl+C and Ctrl+Z handling for foreground jobs
@@ -167,15 +168,17 @@ make clean
 make test
 ```
 
-The test runner uses temporary home directories, so it does not read or modify the invoking user's `~/.my_shell_history`. It exercises commands, quoting, expansion, pipelines, redirections, parser errors, job tracking, persistent/concurrent history, and tracked-child cleanup. PTY-based tests require a Unix-like environment with pseudo-terminal support.
+The test runner uses temporary home directories, so it does not read or modify the invoking user's `~/.my_shell_history`. It exercises commands, quoting, expansion, pipelines, redirections, parser errors, job tracking, persistent/concurrent history, and tracked-child cleanup. PTY regressions stop a background child, verify `jobs` reports it stopped, run `kill %JOB`, and check the job is reaped while the shell remains responsive. A mixed-state pipeline regression checks a job with one stopped member and one running member. PTY-based tests require a Unix-like environment with pseudo-terminal support.
 
 The GitHub Actions workflow builds with Clang and runs `make test` on Ubuntu 24.04 for pushes and pull requests. The workflow file is configured in this repository; a local macOS run does not verify its Linux result.
 
 ### Current local verification
 
-- `make clean && make test`: **passed on macOS with Apple Clang 17**; all 20 automated tests passed.
+- `make clean && make test`: **passed on macOS with Apple Clang 17**; all 22 automated tests passed.
+- The two stopped-job PTY regressions passed 10 consecutive repetitions.
+- A UBSan build using `-fsanitize=undefined -fno-sanitize-recover=all` passed all 22 tests.
 - The default build uses `-Wall -Wextra -Wpedantic -std=c11`.
-- Sanitizer verification is not claimed. LeakSanitizer was previously unavailable in this macOS environment.
+- LeakSanitizer was unavailable in this macOS environment; no leak-sanitizer result is claimed.
 
 ## Known limitations
 

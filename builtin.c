@@ -61,10 +61,20 @@ static int builtin_kill(ShellState *shell, Command *command)
         fprintf(stderr, "usage: kill [-SIGNAL | -s SIGNAL] PID|%%JOB\n"); return 2;
     }
     pid_t pid;
+    int job_target = 0;
+    int stopped_process = 0;
     if (command->argv[target][0] == '%') {
         int index = find_job(shell, command->argv[target]);
         if (index < 0) { fprintf(stderr, "kill: no such job: %s\n", command->argv[target]); return 1; }
-        pid = -shell->jobs[index].pgid;
+        const Job *job = &shell->jobs[index];
+        pid = -job->pgid;
+        job_target = 1;
+        for (size_t i = 0; i < job->process_count; i++) {
+            if (job->states[i] == 1) {
+                stopped_process = 1;
+                break;
+            }
+        }
     } else {
         char *end = NULL;
         errno = 0;
@@ -74,7 +84,24 @@ static int builtin_kill(ShellState *shell, Command *command)
         }
         pid = (pid_t)value;
     }
-    if (kill(pid, signal_number) < 0) { perror("kill"); return 1; }
+    if (kill(pid, signal_number) < 0) {
+        if (errno == ESRCH && job_target) {
+            reap_jobs(shell, 0);
+            return 0;
+        }
+        perror("kill");
+        return 1;
+    }
+    if (job_target && stopped_process && signal_number != SIGCONT &&
+        signal_number != SIGSTOP && signal_number != SIGKILL) {
+        if (kill(pid, SIGCONT) < 0) {
+            if (errno == ESRCH) reap_jobs(shell, 0);
+            else {
+                perror("kill(SIGCONT)");
+                return 1;
+            }
+        }
+    }
     return 0;
 }
 

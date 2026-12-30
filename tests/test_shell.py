@@ -15,6 +15,7 @@ import time
 SHELL = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./my-shell")
 TESTS = []
 PTY_BUFFERS = {}
+PTY_COMMAND_SEQUENCE = 0
 
 
 def test(name):
@@ -94,8 +95,22 @@ def start_pty_shell(home):
 
 
 def send_line(master, command):
-    os.write(master, command.encode("utf-8") + b"\n")
-    return read_until(master, b"$ ")
+    global PTY_COMMAND_SEQUENCE
+    PTY_COMMAND_SEQUENCE += 1
+    marker = "__PTY_SYNC_{}__".format(PTY_COMMAND_SEQUENCE).encode("ascii")
+    os.write(master, command.encode("utf-8") + b"\n" + b"echo " + marker + b"\n")
+    output = read_until(master, marker)
+    return output + read_until(master, b"$ ")
+
+
+def send_kill_and_wait_for_job(master, job_id):
+    done_marker = "[{}] done".format(job_id).encode("ascii")
+    os.write(master, "kill %{}\n".format(job_id).encode("ascii"))
+    output = read_until(master, b"$ ")
+    if done_marker not in output:
+        output += read_until(master, done_marker)
+        output += read_until(master, b"$ ")
+    return output
 
 
 def finish_pty_shell(pid, master, command="exit 0"):
@@ -296,6 +311,119 @@ def background_jobs():
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
                     pass
+                raise
+
+
+@test("kill resumes and terminates a stopped job")
+def kill_stopped_job():
+    with tempfile.TemporaryDirectory() as home:
+        pid, master = start_pty_shell(home)
+        job_id = None
+        process_group = None
+        try:
+            launched = send_line(master, "/bin/sh -c 'kill -STOP $$; exec sleep 30' &")
+            match = re.search(rb"\[(\d+)\]\s+(\d+)", launched)
+            assert match, repr(launched)
+            job_id = match.group(1).decode("ascii")
+            process_group = int(match.group(2))
+
+            deadline = time.monotonic() + 5
+            stopped = False
+            while time.monotonic() < deadline:
+                listing = send_line(master, "jobs")
+                if re.search(rb"\[" + job_id.encode("ascii") + rb"\]\s+stopped\b", listing):
+                    stopped = True
+                    break
+                time.sleep(0.02)
+            assert stopped, "job did not reach stopped state before timeout"
+
+            kill_output = send_kill_and_wait_for_job(master, job_id)
+            assert b"kill:" not in kill_output, repr(kill_output)
+            status = send_line(master, "echo kill-status=$?")
+            assert b"kill-status=0" in status, repr(status)
+
+            deadline = time.monotonic() + 5
+            removed = False
+            while time.monotonic() < deadline:
+                listing = send_line(master, "jobs")
+                if not re.search(rb"\[" + job_id.encode("ascii") + rb"\]\s+", listing):
+                    removed = True
+                    break
+                time.sleep(0.02)
+            assert removed, "killed stopped job remained in the job table"
+            assert b"shell-responsive" in send_line(master, "echo shell-responsive")
+        finally:
+            try:
+                finish_pty_shell(pid, master)
+            except Exception:
+                if process_group is not None:
+                    try:
+                        os.killpg(process_group, signal.SIGKILL)
+                    except OSError:
+                        pass
+                force_stop_pty_shell(pid, master)
+                raise
+
+
+@test("kill resumes a mixed running/stopped pipeline")
+def kill_mixed_pipeline():
+    with tempfile.TemporaryDirectory() as home:
+        pid, master = start_pty_shell(home)
+        process_group = None
+        try:
+            launched = send_line(
+                master,
+                "/bin/sh -c 'kill -STOP $$; exec sleep 30' | "
+                "/bin/sh -c 'exec sleep 30' &",
+            )
+            match = re.search(rb"\[(\d+)\]\s+(\d+)", launched)
+            assert match, repr(launched)
+            job_id = match.group(1).decode("ascii")
+            process_group = int(match.group(2))
+
+            deadline = time.monotonic() + 5
+            stopped_member = False
+            while time.monotonic() < deadline:
+                status = subprocess.run(
+                    ["ps", "-o", "stat=", "-p", str(process_group)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if status.returncode == 0 and status.stdout.lstrip().startswith("T"):
+                    stopped_member = True
+                    break
+                time.sleep(0.02)
+            assert stopped_member, "first pipeline process did not stop"
+
+            listing = send_line(master, "jobs")
+            assert re.search(rb"\[" + job_id.encode("ascii") + rb"\]\s+running\b", listing)
+
+            kill_output = send_kill_and_wait_for_job(master, job_id)
+            assert b"kill:" not in kill_output, repr(kill_output)
+            deadline = time.monotonic() + 5
+            removed = False
+            while time.monotonic() < deadline:
+                listing = send_line(master, "jobs")
+                if not re.search(rb"\[" + job_id.encode("ascii") + rb"\]\s+", listing):
+                    removed = True
+                    break
+                time.sleep(0.02)
+            assert removed, "mixed pipeline remained after kill"
+            assert b"mixed-pipeline-responsive" in send_line(
+                master, "echo mixed-pipeline-responsive"
+            )
+        finally:
+            try:
+                finish_pty_shell(pid, master)
+            except Exception:
+                if process_group is not None:
+                    try:
+                        os.killpg(process_group, signal.SIGKILL)
+                    except OSError:
+                        pass
+                force_stop_pty_shell(pid, master)
                 raise
 
 
