@@ -173,7 +173,7 @@ The GitHub Actions workflow builds with Clang and runs `make test` on Ubuntu 24.
 
 ### Current local verification
 
-- `make clean && make test`: **passed on macOS with Apple Clang 17**; all 18 automated tests passed.
+- `make clean && make test`: **passed on macOS with Apple Clang 17**; all 20 automated tests passed.
 - The default build uses `-Wall -Wextra -Wpedantic -std=c11`.
 - Sanitizer verification is not claimed. LeakSanitizer was previously unavailable in this macOS environment.
 
