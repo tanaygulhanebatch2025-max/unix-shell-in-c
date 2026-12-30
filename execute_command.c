@@ -213,6 +213,8 @@ int execute_pipeline(ShellState *shell, Pipeline *pipeline)
         if (sigaction(SIGPIPE, &old_sigpipe, NULL) < 0) {
             perror("restore SIGPIPE action");
             write_failed = 1;
+            shell->should_exit = 1;
+            shell->exit_status = 1;
         }
         close(launch_gate[1]);
         if (write_failed) {
